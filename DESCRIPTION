@@ -1,0 +1,25 @@
+Package: TSQLEM
+Title: Two Stage Estimation for Generalized Structural Equation Models
+Version: 0.1.0
+Authors@R: person("Mohammad", "Hattab", email = "mwhattab@unm.edu", role = c("aut", "cre","cph"), comment = c(ORCID = "0000-0003-0100-740X"))
+Description: Provides a framework to estimate high dimensional
+    generalized structural equation models using two stage
+    quasi-likelihood expectation-maximization. The structural
+    model supports binomial (logit and probit), Poisson, negative
+    binomial, and gamma distributions for the outcome variable.
+    Hattab (2026) "A Two Stage Quasi-Likelihood Estimation Method for
+    High Dimensional Generalized Structural Equation Models"
+    <doi:10.48550/arXiv.2608.16017>.
+License: GPL (>= 3)
+Encoding: UTF-8
+RoxygenNote: 8.0.0
+Depends: R (>= 4.6.0)
+Imports: lavaan, Matrix, MASS, mvtnorm
+Suggests: psych
+NeedsCompilation: no
+Packaged: 2026-09-17 13:57:55 UTC; Admin
+Author: Mohammad Hattab [aut, cre, cph] (ORCID:
+    <https://orcid.org/0000-0003-0100-740X>)
+Maintainer: Mohammad Hattab <mwhattab@unm.edu>
+Repository: CRAN
+Date/Publication: 2026-09-28 08:10:08 UTC
