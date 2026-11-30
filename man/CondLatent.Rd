@@ -5,108 +5,114 @@
 \title{Sample the Full Conditional Distribution of the Latent Space}
 \usage{
 CondLatent(
-  df,
-  y_name,
-  betahat,
-  phi = 1,
-  family,
-  link,
-  scores,
-  cov_scores,
+  object,
   nsim = 10000,
   individual_index = NULL,
   method = "MH",
   mh_burnin = 2000,
-  mh_tune_c = 1
+  mh_tune_c = 1,
+  y_override = NULL
 )
 }
 \arguments{
-\item{df}{A data frame containing the observed indicators and the outcome variable. Must contain complete cases.}
+\item{object}{A fitted \code{\link{TSQLEM}} object.}
 
-\item{y_name}{A character string specifying the name of the outcome variable.}
+\item{nsim}{An integer specifying the number of retained draws per subject
+(default \code{10000}).}
 
-\item{betahat}{A numeric vector of the estimated structural parameters (output from TSQLEM).}
+\item{individual_index}{An optional integer vector specifying which rows
+(individuals) to sample. Defaults to \code{NULL} (all subjects).}
 
-\item{phi}{A numeric scalar for the dispersion parameter (output from TSQLEM). Defaults to 1 for binomial/poisson.}
+\item{method}{A character string specifying the sampling algorithm:
+\code{"MH"} (Metropolis-Hastings, default) or \code{"SIR"} (Sampling
+Importance Resampling).}
 
-\item{family}{A character string specifying the GLM family.}
+\item{mh_burnin}{An integer specifying the burn-in period for the MH
+algorithm (default \code{2000}).}
 
-\item{link}{A character string specifying the link function.}
+\item{mh_tune_c}{A positive numeric scaling factor for the MH proposal
+covariance (default \code{1.0}; tune to target an acceptance rate of
+roughly \code{0.23} to \code{0.44}).}
 
-\item{scores}{A matrix of the Stage 1 empirical Bayes expected latent scores (output from TSQLEM).}
-
-\item{cov_scores}{A matrix of the Stage 1 conditional covariance of the latent space (output from TSQLEM).}
-
-\item{nsim}{An integer specifying the number of retained MCMC draws. Defaults to 10000.}
-
-\item{individual_index}{A numeric vector specifying which rows (individuals) to sample. Defaults to all rows.}
-
-\item{method}{A character string specifying the sampling algorithm: \code{"MH"} (Metropolis-Hastings) or \code{"SIR"} (Sampling Importance Resampling).}
-
-\item{mh_burnin}{An integer specifying the burn-in period for the MH algorithm.}
-
-\item{mh_tune_c}{A numeric tuning scalar to adjust the MH acceptance rate (target 0.23 to 0.44).}
+\item{y_override}{Optional numeric scalar overriding the observed outcome
+\eqn{y_i} for all selected individuals (default \code{NULL}, using the
+observed outcome). Useful for counterfactual comparisons (e.g.,
+comparing \code{y_override = 0} vs. \code{y_override = 1}).}
 }
 \value{
-A list of individual-level data containing the conditional distribution of the latent space given the observed data, MCMC draws, and the MH acceptance rate.
+A named list (indexed by character row numbers) where each element is
+a list containing:
+\itemize{
+\item \code{y_observed}: The outcome value used for that subject.
+\item \code{marginal_means}: Stage-1 empirical Bayes latent score vector
+\eqn{\hat{\eta}_i = E[\eta_i \mid Z_i]}.
+\item \code{Means}: Mean vector
+\eqn{E[\eta_i \mid Z_i, y_i]}.
+\item \code{Draws}: An \code{nsim x p} matrix of retained
+draws.
+\item \code{mh_accept_rate}: MH acceptance rate (\code{NA} when
+\code{method = "SIR"}).
+\item \code{Summary}: A data frame summarizing each latent factor's
+\code{Marginal_Mean}, conditional \code{Mean}, \code{SD}, \code{Median},
+and 95\\% equal-tailed credible bounds (\code{Lower_95}, \code{Upper_95}).
+}
 }
 \description{
-Extracts the full conditional distribution of the latent variables given the observed indicators and the structural outcome via Markov Chain Monte Carlo (MCMC).
+Extracts the full conditional distribution \eqn{f(\eta_i \mid Z_i, y_i)} of
+the latent variables given the observed indicators and the structural outcome
+from a fitted \code{\link{TSQLEM}} object via Metropolis-Hastings (MH) MCMC
+or Sampling Importance Resampling (SIR).
 }
 \examples{
-\donttest{
-# 1. PREP THE DATA
-# ==========================================
+# 1. Prepare the data
 library(psych)
 data(bfi)
-df <- na.omit(bfi[, c(1:25, 26)]) # Must be complete cases
+df <- na.omit(bfi[, c(1:25, 26)])
 
-# 2. DEFINE MEASUREMENT MODEL
-# ==========================================
-model_cfa <-  '
+# 2. Define measurement model
+model_cfa <- '
   Agree =~ A1 + A2 + A3 + A4 + A5
   Cons  =~ C1 + C2 + C3 + C4 + C5
   Extra =~ E1 + E2 + E3 + E4 + E5
   Neuro =~ N1 + N2 + N3 + N4 + N5
   Open  =~ O1 + O2 + O3 + O4 + O5'
 
-# 3. RUN TSQLEM ALGORITHM
-# ==========================================
+# 3. Fit TSQLEM model
 Fit <- TSQLEM(df = df,
               y_name = "gender",
               lav_syn_cfa = model_cfa,
-              B = 5000,
-              num.it = 20,
-              tol = 10^-5,
               cfa_estimator = "ML",
               family = "binomial",
               link = "probit",
-              DebiasBern = TRUE,
               probit_exact = TRUE)
 
-print(Fit$beta_hat)
+# 4. Sample full conditional latent distributions for selected individuals
+mcmc_results <- CondLatent(Fit,
+                           nsim = 100, # Increase to > 1000
+                           individual_index = c(10, 376, 1057),
+                           method = "MH",
+                           mh_burnin = 30, # Increase
+                           mh_tune_c = 1.25)
 
-# 4. SAMPLE FULL CONDITIONAL LATENT DISTRIBUTIONS
-# ==========================================
-# Extract counterfactual/conditional densities for individuals 10, 376, and 1057
-mcmc_results <- CondLatent(df = df,
-                               y_name = "gender",
-                               betahat = Fit$beta_hat,
-                               phi = Fit$dispersion_hat, # Inherits 1 for binomial
-                               family = "binomial",
-                               link = "probit",
-                               scores = Fit$scores,
-                               cov_scores = Fit$cov_scores,
-                               nsim = 10^4,
-                               individual_index = c(10, 376, 1057),
-                               method = "MH",
-                               mh_burnin =3000,
-                               mh_tune_c = 1.25)
+print(mcmc_results)
 
-# Review acceptance rates and the mean of the conditional distributions 
-print(mcmc_results[["10"]]$mh_accept_rate)
-print(mcmc_results[["10"]]$conditional_means)
-}
+# Counterfactual density plot for individual 10 (y = 0 vs. y = 1)
+
+cf0 <- CondLatent(Fit, nsim = 1000, mh_burnin = 300, individual_index = 10,
+                  y_override = 0, mh_tune_c = 1.25)
+cf1 <- CondLatent(Fit, nsim = 1000, mh_burnin = 300, individual_index = 10,
+                  y_override = 1, mh_tune_c = 1.25)
+
+
+d0 <- density(cf0[["10"]]$Draws[, "Agree"])
+d1 <- density(cf1[["10"]]$Draws[, "Agree"])
+plot(d0, col = "firebrick", lwd = 2,
+     xlim = range(c(d0$x, d1$x)), ylim = range(c(d0$y, d1$y)),
+     xlab = "Agreeableness", ylab = "Density",
+     main = "Counterfactual Conditional Density (Individual 10)")
+lines(d1, col = "steelblue", lwd = 2)
+legend("topright", legend = c("y = 0", "y = 1"),
+       col = c("firebrick", "steelblue"), lwd = 2, bty = "n")
 }
 \seealso{
 \code{\link{TSQLEM}}

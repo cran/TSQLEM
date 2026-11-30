@@ -8,10 +8,10 @@ TSQLEM(
   df,
   y_name,
   lav_syn_cfa,
-  B,
+  B = 2000,
   start_beta = NA,
-  num.it = 10,
-  tol = 10^-4,
+  num.it = 20,
+  tol = 10^-5,
   cfa_estimator = "ML",
   family = "binomial",
   link = "logit",
@@ -26,13 +26,13 @@ TSQLEM(
 
 \item{lav_syn_cfa}{A character string specifying the measurement model syntax in \code{lavaan} format.}
 
-\item{B}{An integer specifying the number of Monte Carlo draws for the E-step when simulation is required.}
+\item{B}{An integer specifying the number of Monte Carlo draws for the E-step when simulation is required (default = 2000).}
 
 \item{start_beta}{A numeric vector of initial starting values for the structural parameters. Defaults to \code{NA} (auto-initialized).}
 
-\item{num.it}{An integer specifying the maximum number of iterations. Defaults to \code{10}.}
+\item{num.it}{An integer specifying the maximum number of iterations. Defaults to \code{20}.}
 
-\item{tol}{A numeric value specifying the convergence tolerance threshold. Defaults to \code{10^-4}.}
+\item{tol}{A numeric value specifying the convergence tolerance threshold. Defaults to \code{10^-5}.}
 
 \item{cfa_estimator}{A character string specifying the \code{lavaan} estimator for Stage 1. Defaults to \code{"ML"}.}
 
@@ -49,13 +49,15 @@ A list containing:
 \itemize{
 \item \code{beta_hat}: The final estimated structural parameters.
 \item \code{dispersion_hat}: The estimated dispersion parameter (applicable to Gamma/Negative Binomial).
-\item \code{BREAK}: An integer indicating if the algorithm did not coverage  (1) or ran normally (0).
+\item \code{BREAK}: An integer indicating if the algorithm did not converge  (1) or ran normally (0).
 \item \code{Num.it}: The number of iterations completed.
 \item \code{eb_beta}: The empirical Bayes starting values extracted during initialization.
 \item \code{beta_history}: A matrix tracking parameter estimates across iterations.
 \item \code{gradient_history}: A vector tracking the gradient norm across iterations.
 \item \code{scores}: A matrix containing the Stage 1 empirical Bayes expected latent factor scores for each complete case.
 \item \code{cov_scores}: A matrix representing the approximate conditional covariance of the latent space, extracted from the measurement model.
+\item \code{V_beta}: The conditional variance-covariance matrix of the estimated structural parameters not accounting for Stage-1 uncertainties.
+\item \code{converged}: TRUE/FALSE indicating convergence.
 }
 }
 \description{
@@ -88,12 +90,11 @@ Supported outcome distributions and link functions include:
 }
 }
 \examples{
-# 1. PREP THE DATA
+#PREP THE DATA
 # ==========================================
 library(psych)
 data(bfi)
-df <- bfi[, c(1:25, 26)] 
-df <- na.omit(df) 
+df <- na.omit(bfi[, c(1:25, 26)])
 model_cfa <- '
    Agree =~ A1 + A2 + A3 + A4 + A5
    Cons  =~ C1 + C2 + C3 + C4 + C5
@@ -102,20 +103,21 @@ model_cfa <- '
    Open  =~ O1 + O2 + O3 + O4 + O5'
 
 Fit <- TSQLEM(df = df,
-               y_name = "gender", 
-               lav_syn_cfa = model_cfa,
-               B = 5000, 
-               num.it = 20, 
-               tol = 10^-5, 
-               cfa_estimator = "ML", 
-               family = "binomial", 
-               link = "probit",  
-               DebiasBern = TRUE,
-               probit_exact = TRUE)
+              y_name = "gender",
+              lav_syn_cfa = model_cfa,
+              cfa_estimator = "ML",
+              family = "binomial",
+              link = "probit",
+              probit_exact = TRUE)
 
-print(Fit$beta_hat)
-
-
+print(Fit)
+coef(Fit)
+vcov(Fit) # Stage-2 conditional covariance
+summary(Fit)
+# Account for Stage-1 uncertainty via nonparametric bootstrap
+# (Increase R_boot >= 500 and set ncores > 1 in practice)
+boot_Fit <- boot_covTSQLEM(Fit, R_boot = 20, ncores = 1, seed = 2022)
+summary(Fit, Vcov = boot_Fit)
 }
 \references{
 Hattab, M. W. (2026). A Two Stage Quasi-Likelihood Estimation Method for High Dimensional Generalized Structural Equation Models. arXiv:2608.16017. \doi{10.48550/arXiv.2608.16017}

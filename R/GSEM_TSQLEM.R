@@ -32,10 +32,10 @@
 #' @param df A data frame containing the observed indicators and the outcome variable. Rows with missing values are omitted internally.
 #' @param y_name A character string specifying the name of the outcome variable in the dataset (must be binary for binomial families).
 #' @param lav_syn_cfa A character string specifying the measurement model syntax in `lavaan` format.
-#' @param B An integer specifying the number of Monte Carlo draws for the E-step when simulation is required.
+#' @param B An integer specifying the number of Monte Carlo draws for the E-step when simulation is required (default = 2000).
 #' @param start_beta A numeric vector of initial starting values for the structural parameters. Defaults to `NA` (auto-initialized).
-#' @param num.it An integer specifying the maximum number of iterations. Defaults to `10`.
-#' @param tol A numeric value specifying the convergence tolerance threshold. Defaults to `10^-4`.
+#' @param num.it An integer specifying the maximum number of iterations. Defaults to `20`.
+#' @param tol A numeric value specifying the convergence tolerance threshold. Defaults to `10^-5`.
 #' @param cfa_estimator A character string specifying the `lavaan` estimator for Stage 1. Defaults to `"ML"`.
 #' @param family A character string specifying the generalized linear model family (`"binomial"`, `"poisson"`, `"gamma"`, `"negbin"`). Defaults to `"binomial"`.
 #' @param link A character string specifying the link function (`"logit"`, `"probit"`, `"log"`). Defaults to `"logit"`.
@@ -48,13 +48,15 @@
 #' \itemize{
 #'   \item \code{beta_hat}: The final estimated structural parameters.
 #'   \item \code{dispersion_hat}: The estimated dispersion parameter (applicable to Gamma/Negative Binomial).
-#'   \item \code{BREAK}: An integer indicating if the algorithm did not coverage  (1) or ran normally (0).
+#'   \item \code{BREAK}: An integer indicating if the algorithm did not converge  (1) or ran normally (0).
 #'   \item \code{Num.it}: The number of iterations completed.
 #'   \item \code{eb_beta}: The empirical Bayes starting values extracted during initialization.
 #'   \item \code{beta_history}: A matrix tracking parameter estimates across iterations.
 #'   \item \code{gradient_history}: A vector tracking the gradient norm across iterations.
 #'   \item \code{scores}: A matrix containing the Stage 1 empirical Bayes expected latent factor scores for each complete case. 
 #'   \item \code{cov_scores}: A matrix representing the approximate conditional covariance of the latent space, extracted from the measurement model.
+#'   \item \code{V_beta}: The conditional variance-covariance matrix of the estimated structural parameters not accounting for Stage-1 uncertainties.
+#'   \item \code{converged}: TRUE/FALSE indicating convergence. 
 #' }
 #' 
 #' @seealso \code{\link{CondLatent}}
@@ -66,42 +68,54 @@
 #' @references 
 #' Hattab, M. W. (2026). A Two Stage Quasi-Likelihood Estimation Method for High Dimensional Generalized Structural Equation Models. arXiv:2608.16017. \doi{10.48550/arXiv.2608.16017}
 #' @export
-#'
 #' @examples
-#' # 1. PREP THE DATA
+#' #PREP THE DATA
 #' # ==========================================
 #' library(psych)
 #' data(bfi)
-#' df <- bfi[, c(1:25, 26)] 
-#' df <- na.omit(df) 
+#' df <- na.omit(bfi[, c(1:25, 26)])
 #' model_cfa <- '
 #'    Agree =~ A1 + A2 + A3 + A4 + A5
 #'    Cons  =~ C1 + C2 + C3 + C4 + C5
 #'    Extra =~ E1 + E2 + E3 + E4 + E5
 #'    Neuro =~ N1 + N2 + N3 + N4 + N5
 #'    Open  =~ O1 + O2 + O3 + O4 + O5'
-#' 
+#'
 #' Fit <- TSQLEM(df = df,
-#'                y_name = "gender", 
-#'                lav_syn_cfa = model_cfa,
-#'                B = 5000, 
-#'                num.it = 20, 
-#'                tol = 10^-5, 
-#'                cfa_estimator = "ML", 
-#'                family = "binomial", 
-#'                link = "probit",  
-#'                DebiasBern = TRUE,
-#'                probit_exact = TRUE)
-#' 
-#' print(Fit$beta_hat)
-#' 
-#' 
-TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4, cfa_estimator="ML", family="binomial", link="logit", DebiasBern=TRUE, probit_exact=TRUE) {         
+#'               y_name = "gender",
+#'               lav_syn_cfa = model_cfa,
+#'               cfa_estimator = "ML",
+#'               family = "binomial",
+#'               link = "probit",
+#'               probit_exact = TRUE)
+#'
+#' print(Fit)
+#' coef(Fit)
+#' vcov(Fit) # Stage-2 conditional covariance
+#' summary(Fit)
+#' # Account for Stage-1 uncertainty via nonparametric bootstrap
+#' # (Increase R_boot >= 500 and set ncores > 1 in practice)
+#' boot_Fit <- boot_covTSQLEM(Fit, R_boot = 20, ncores = 1, seed = 2022)
+#' summary(Fit, Vcov = boot_Fit)
+TSQLEM = function(df,y_name, lav_syn_cfa, B=2000, start_beta=NA, num.it=20, tol=10^-5, cfa_estimator="ML", family="binomial", link="logit", DebiasBern=TRUE, probit_exact=TRUE) {         
   if (!is.data.frame(df)) stop("Error: 'df' must be a data frame.")
   if (!is.character(lav_syn_cfa)) stop("Error: 'lav_syn_cfa' must be a character string.")
   BREAK <- 0
   
   df <- na.omit(df) 
+  valid_links <- list(
+    binomial = c("logit", "probit"),
+    poisson  = "log",
+    negbin   = "log",
+    gamma    = "log"
+  )
+  if (!family %in% names(valid_links)) {
+    stop("Error: 'family' must be one of 'binomial', 'poisson', 'negbin', or 'gamma'.")
+  }
+  if (!link %in% valid_links[[family]]) {
+    stop(sprintf("Error: link '%s' is not supported for family '%s'.", link, family))
+  }
+  
   
   # =================================================================
   # 
@@ -110,7 +124,8 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
     stop(paste("The response variable", y_name, "was not found in the dataset."))
   }
   
-  # Extract to 'y' internally 
+  #
+  df_clean <- df
   df$y <- as.numeric(df[[y_name]])
   
   # If binomial, ensure it is  0/1 (converts things like 1/2)
@@ -310,9 +325,7 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
         BREAK <- 1; break 
       }
       
-
-      current_gradient_norm <- sum(QL_gradient^2)
-      
+      current_loss <- sum(QL_gradient^2)
       # 
       step_size <- 1.0
       max_halvings <- 5
@@ -325,7 +338,7 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
         proposed_beta <- beta_hat + (step_size * raw_step)
         
         # 
-        test_latent_var <- as.numeric(t(proposed_beta) %*% Sigma_aug %*% proposed_beta)
+        test_latent_var  <- pmin(max(0, as.numeric(t(proposed_beta) %*% Sigma_aug %*% proposed_beta)), 50)
         test_linear_pred <- as.numeric(X_obs %*% proposed_beta)
         
         #
@@ -335,11 +348,18 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
         
         # 
         # 
-        new_QL_gradient <- as.numeric(t(D0) %*% (W * (y - test_mu0)))
-        new_gradient_norm <- sum(new_QL_gradient^2)
-        
-        #
-        if (new_gradient_norm <= current_gradient_norm + 1e-4) {
+        # NEW:
+        test_D0   <- test_mu0 * (X_obs + matrix(as.numeric(Sigma_aug %*% proposed_beta), c_N, p + 1, byrow = TRUE))
+        test_vars <- (test_mu0^2) * (exp(test_latent_var) - 1)
+        test_V0   <- if (family == "gamma") {
+          dispersion_hat * test_mu0^2 * exp(test_latent_var) + test_vars
+        } else if (family == "negbin") {
+          test_mu0 + (test_mu0^2 * exp(test_latent_var)) / dispersion_hat + test_vars
+        } else {
+          test_mu0 + test_vars
+        }
+        new_loss  <- sum(as.numeric(crossprod(test_D0, (y - test_mu0) / pmax(test_V0, 1e-8)))^2)
+        if (is.finite(new_loss) && new_loss <= current_loss * (1 + 1e-6)) {
           new_beta <- proposed_beta # Step is stable, accept it!
           break
         } else {
@@ -359,6 +379,24 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
       eta <- as.numeric(D0 %*% new_beta)
       if (it > 5 && sum((eta - etaold)^2) < tol * (sum(eta^2) + 1e-8)) not.converged <- FALSE        
       beta_hat <- new_beta; etaold <- eta; it <- it + 1; beta_history[it, ] <- beta_hat    }
+    
+    
+    latent_var_eta <- pmin(as.numeric(t(beta_hat) %*% Sigma_aug %*% beta_hat), 50)
+    mu0        <- exp(as.numeric(X_obs %*% beta_hat) + 0.5 * latent_var_eta)
+    shift_term <- matrix(as.numeric(Sigma_aug %*% beta_hat), nrow = c_N, ncol = p + 1, byrow = TRUE)
+    D0         <- mu0 * (X_obs + shift_term)
+    vars       <- (mu0^2) * (exp(latent_var_eta) - 1)
+    mgf_scale  <- exp(latent_var_eta)
+    V0 <- if (family == "gamma") {
+      (dispersion_hat * mu0^2 * mgf_scale) + vars
+    } else if (family == "negbin") {
+      mu0 + ((mu0^2 * mgf_scale) / dispersion_hat) + vars
+    } else {
+      mu0 + vars
+    }
+    W           <- 1 / pmax(V0, 1e-8)
+    QL_gradient <- as.numeric(crossprod(D0, W * (y - mu0)))
+    QL_hessian  <- crossprod(D0, D0 * W)
     
 
   } else if (link == "probit" && probit_exact == TRUE) {
@@ -453,6 +491,17 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
       if (it > 5 && sum((eta - etaold)^2) < tol * (sum(eta^2) + 1e-8)) not.converged <- FALSE        
       beta_hat <- new_beta; etaold <- eta; it <- it + 1; beta_history[it, ] <- beta_hat
     }
+    
+    latent_var_eta <- pmin(as.numeric(t(beta_hat) %*% Sigma_aug %*% beta_hat), 50)
+    linear_pred    <- as.numeric(X_obs %*% beta_hat)
+    s              <- sqrt(1 + latent_var_eta)
+    v_star         <- linear_pred / s
+    mu0            <- pnorm(v_star)
+    mu0_safe       <- pmin(pmax(mu0, 1e-7), 1 - 1e-7)
+    D0             <- as.vector(dnorm(v_star)) * (X_obs / s - outer(linear_pred, as.numeric(Sigma_aug %*% beta_hat)) / s^3)
+    W              <- 1 / pmax(mu0_safe * (1 - mu0_safe), 1e-8)
+    QL_gradient    <- as.numeric(crossprod(D0, W * (y - mu0)))
+    QL_hessian     <- crossprod(D0, D0 * W)
     
   
   } else {
@@ -558,13 +607,68 @@ TSQLEM = function(df,y_name, lav_syn_cfa, B, start_beta=NA, num.it=10, tol=10^-4
       if (it > 5 && sum((eta - etaold)^2) < tol * (sum(eta^2) + 1e-8)) not.converged <- FALSE        
       beta_hat <- new_beta; etaold <- eta; it <- it + 1; beta_history[it, ] <- beta_hat
     }
+    
+    all_eta <- as.numeric(X_stacked %*% beta_hat) 
+    
+    if (link == "logit") { all_mu <- 1/(1+exp(-all_eta)); all_deriv <- all_mu*(1-all_mu) } 
+    else { all_mu <- pnorm(all_eta); all_deriv <- dnorm(all_eta) }
+    
+    all_mu[all_mu < 1e-5] <- 1e-5; all_mu[all_mu > 0.99999] <- 0.99999
+    D0  <- rowsum(X_stacked * all_deriv, group_idx, reorder = FALSE) / B
+    mu0 <- as.numeric(rowsum(all_mu, group_idx, reorder = FALSE) / B)
+    
+    if(DebiasBern){
+      V0 <- mu0*(1-mu0) 
+      
+      centered_mu <- all_mu - mu0[group_idx]
+      sample_var_mu <- as.numeric(rowsum(centered_mu^2, group_idx, reorder = FALSE) / (B - 1))
+      
+      
+      Var_mu_bar <- sample_var_mu / B
+      S2_Vbar_i <- ((1 - 2 * mu0)^2) * Var_mu_bar
+      
+      safe_V0 <- pmax(V0, 1e-6)
+      W_raw <- (1 / safe_V0) - (S2_Vbar_i / (safe_V0^3))
+      W <- pmax(W_raw, 1e-6)
+    } else{
+      V0 <- mu0*(1-mu0) 
+      W <- 1 / pmax(V0, 1e-6)}
+    
+    QL_gradient <- as.numeric(t(D0) %*% (W * (y - mu0)))
+    QL_hessian  <- t(D0) %*% (D0 * W) 
+    
+  }
+  
+  if (not.converged) BREAK <- 1L
+  if (it <= length(gradient_history) && is.na(gradient_history[it])) {
+    gradient_history[it] <- sum(QL_gradient^2)
   }
   
   names(beta_hat) <- c("Intercept", lv_names)
   colnames(beta_history) <- c("Intercept", lv_names)
   
-  list(beta_hat = beta_hat, dispersion_hat = dispersion_hat, BREAK = BREAK, Num.it = (it - 1), eb_beta=eb_beta, beta_history=beta_history[1:it, , drop = FALSE],gradient_history = gradient_history[1:it], 
-       scores=scores_ml,cov_scores=acov_ml)    
+  V_beta <- try(solve(QL_hessian + diag(1e-8, ncol(QL_hessian))), silent = TRUE)
+  if (inherits(V_beta, "try-error")) {
+    V_beta <- matrix(NA_real_, length(beta_hat), length(beta_hat))
+  } else {
+    dimnames(V_beta) <- list(names(beta_hat), names(beta_hat))
+  }
+  
+  res <- list(
+    beta_hat = beta_hat, V_beta = V_beta, dispersion_hat = dispersion_hat,
+    BREAK = BREAK, Num.it = (it - 1L), converged = !not.converged,
+    eb_beta = eb_beta,
+    beta_history = beta_history[1:it, , drop = FALSE],
+    gradient_history = gradient_history[1:it],
+    scores = scores_ml, cov_scores = acov_ml,
+    y = y, n = c_N, family = family, link = link,
+    call = match.call(),
+    data = df_clean, y_name = y_name, lav_syn_cfa = lav_syn_cfa,
+    B = B, num.it = num.it, tol = tol, cfa_estimator = cfa_estimator,
+    DebiasBern = DebiasBern, probit_exact = probit_exact
+  )
+  class(res) <- "TSQLEM"
+  return(res)   
 }
 
 
